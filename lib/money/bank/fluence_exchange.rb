@@ -183,6 +183,7 @@ class Money
       def fetch_and_keep_rate(from, to, opts)
         rate, effective_date, fallback = fetch_rate(from, to, **opts)
         return unless rate
+
         if fallback || effective_date != (opts[:effective_date] || Date.today)
           remember_provisional_rate(from, to, opts[:effective_date], rate)
         else
