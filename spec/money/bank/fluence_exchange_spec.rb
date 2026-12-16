@@ -98,6 +98,43 @@ RSpec.describe Money::Bank::FluenceExchange do
       end
     end
 
+    context 'when the service answers a rate for another day or a fallback rate' do
+      let(:effective_date) { Date.new(2026, 12, 15) }
+      let(:auth_success) { http_response(Net::HTTPOK, '200', auth_response.to_json) }
+
+      def rate_answer(rate, date, fallback: false)
+        body = { 'rate' => rate, 'effective_date' => date.to_s, 'fallback' => fallback }.to_json
+        http_response(Net::HTTPOK, '200', body)
+      end
+
+      it 'keeps a rate dated the day asked for' do
+        allow(Net::HTTP).to receive(:start).and_return(auth_success, rate_answer(0.9317, effective_date))
+        bank.get_rate('USD', 'EUR', effective_date:)
+
+        expect(bank.rates['USD_TO_EUR'][effective_date]).to eq(0.9317)
+      end
+
+      it 'reads again a fallback rate once it has expired' do
+        allow(Net::HTTP).to receive(:start).and_return(
+          auth_success, rate_answer(0.9277, effective_date, fallback: true),
+          auth_success, rate_answer(0.9317, effective_date)
+        )
+
+        expect(bank.get_rate('USD', 'EUR', effective_date:)).to eq(0.9277)
+        expect(bank.get_rate('USD', 'EUR', effective_date:)).to eq(0.9277)
+        allow(Time).to receive(:now).and_return(Time.now + described_class::PROVISIONAL_RATE_TTL + 1)
+        expect(bank.get_rate('USD', 'EUR', effective_date:)).to eq(0.9317)
+        expect(bank.rates['USD_TO_EUR'][effective_date]).to eq(0.9317)
+      end
+
+      it 'does not keep the rate of an earlier day for the day asked for' do
+        allow(Net::HTTP).to receive(:start).and_return(auth_success, rate_answer(0.9299, effective_date - 1))
+        bank.get_rate('USD', 'EUR', effective_date:)
+
+        expect(bank.rates).to be_empty
+      end
+    end
+
     context 'when effective_date is nil or missing' do
       let(:http_success) { http_response(Net::HTTPOK, '200', rate_response.to_json) }
       let(:auth_success) { http_response(Net::HTTPOK, '200', auth_response.to_json) }

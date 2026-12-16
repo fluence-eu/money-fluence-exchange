@@ -63,6 +63,12 @@ class Money
       TRANSPORT_ERRORS = [SocketError, IOError, SystemCallError, Net::OpenTimeout,
                           Net::ReadTimeout, Net::ProtocolError, OpenSSL::SSL::SSLError].freeze
 
+      def initialize(...)
+        super
+        @provisional_rates = {}
+        @provisional_rates_guard = Mutex.new
+      end
+
       # Manually sets an exchange rate for a currency pair.
       #
       # @param from [String, Symbol, Money::Currency] Source currency
@@ -98,11 +104,7 @@ class Money
           opts[:effective_date] = Date.parse(opts[:effective_date].to_s)
         end
 
-        rate = store.get_rate(from_currency, to_currency, **opts)
-        return rate if rate
-
-        rate, _effective_date = fetch_rate(from_currency, to_currency, **opts)
-        store.add_rate(from_currency, to_currency, rate, **opts)
+        cached_rate(from_currency, to_currency, opts) || fetch_and_keep_rate(from_currency, to_currency, opts)
       end
 
       # Converts a Money object to another currency.
@@ -172,6 +174,36 @@ class Money
       # OAuth authentication URL
       AUTH_URL = "#{FX_URL}/oauth/token".freeze
 
+      PROVISIONAL_RATE_TTL = 3600
+
+      def cached_rate(from, to, opts)
+        store.get_rate(from, to, **opts) || provisional_rate(from, to, opts[:effective_date])
+      end
+
+      def fetch_and_keep_rate(from, to, opts)
+        rate, effective_date, fallback = fetch_rate(from, to, **opts)
+        return unless rate
+        if fallback || effective_date != (opts[:effective_date] || Date.today)
+          remember_provisional_rate(from, to, opts[:effective_date], rate)
+        else
+          store.add_rate(from, to, rate, **opts)
+        end
+      end
+
+      def provisional_rate(from, to, effective_date)
+        rate, expires_at = @provisional_rates_guard.synchronize do
+          @provisional_rates[[from, to, effective_date || Date.today]]
+        end
+        rate if expires_at && Time.now < expires_at
+      end
+
+      def remember_provisional_rate(from, to, effective_date, rate)
+        @provisional_rates_guard.synchronize do
+          @provisional_rates[[from, to, effective_date || Date.today]] = [rate, Time.now + PROVISIONAL_RATE_TTL]
+        end
+        rate
+      end
+
       # Executes an authenticated HTTP GET request.
       #
       # @param uri [URI] The URI to send the request to
@@ -196,7 +228,7 @@ class Money
       def extract_rate(data)
         with_response_errors do
           payload = JSON.parse(data)
-          [payload['rate'], Date.parse(payload['effective_date'])]
+          [payload['rate'], Date.parse(payload['effective_date']), payload['fallback'] == true]
         end
       end
 
