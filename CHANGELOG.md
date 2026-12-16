@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- A rate the service marks as `fallback`, or dated another day than the one asked for, is no longer kept for the life of the process. It is kept for an hour, then asked again, so the central bank rate replaces it once published. Only a rate dated the day asked for and not a fallback is stored for good
+
 ## [0.8.0] - 2026-08-11
 
 ### Changed
